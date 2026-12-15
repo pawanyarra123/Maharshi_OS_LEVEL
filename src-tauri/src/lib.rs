@@ -446,7 +446,12 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(state)
-        .setup(|app| {
+        .setup(move |app| {
+            if auto_start {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
             let show_item = MenuItem::with_id(app, "show", "Open MAHARSHI", true, None::<&str>)?;
             let toggle_item =
                 MenuItem::with_id(app, "toggle", "Start / Stop Monitoring", true, None::<&str>)?;
