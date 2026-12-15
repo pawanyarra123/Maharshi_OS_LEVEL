@@ -447,8 +447,12 @@ pub fn run() {
     tauri::Builder::default()
         .manage(state)
         .setup(move |app| {
+            #[cfg(target_os = "windows")]
+            exclude_main_window_from_capture(app.handle());
+
             if auto_start {
                 if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_skip_taskbar(true);
                     let _ = w.hide();
                 }
             }
@@ -472,6 +476,7 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.set_skip_taskbar(false);
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -508,6 +513,7 @@ pub fn run() {
                     } = event
                     {
                         if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            let _ = w.set_skip_taskbar(false);
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -540,6 +546,7 @@ pub fn run() {
                     // Hide to system tray instead of exiting so background dwell monitoring continues
                     api.prevent_close();
                     if let Some(win) = app_handle.get_webview_window("main") {
+                        let _ = win.set_skip_taskbar(true);
                         let _ = win.hide();
                     }
                 }
