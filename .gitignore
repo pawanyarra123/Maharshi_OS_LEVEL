@@ -24,8 +24,12 @@ dist-ssr
 *.sln
 *.sw?
 
-# Test coverage
+# Test coverage & local runtime data
 coverage
+*.db
+__pycache__/
+.pytest_cache/
+outputs/
 
 # Rust build output
 target/

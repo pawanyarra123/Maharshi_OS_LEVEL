@@ -1,9 +1,7 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-/// The main entry point for the desktop application.
-///
-/// This function calls into the common core library to start the application.
+/// Main entry point for maharshi.exe.
 fn main() {
-    thuki_agent_lib::run()
+    maharshi_lib::run()
 }

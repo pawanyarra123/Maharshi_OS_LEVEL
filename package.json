@@ -1,46 +1,27 @@
 {
-  "name": "thukiwin",
-  "version": "0.5.0",
-  "description": "A floating AI secretary for Windows, powered by local Ollama models",
+  "name": "maharshi",
+  "version": "1.0.0",
+  "description": "MAHARSHI: Cloud-first, mouse-dwell-activated, OS-level AI learning assistant for Windows",
   "license": "Apache-2.0",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/ayzekhdawy/thukiwin"
-  },
-  "homepage": "https://github.com/ayzekhdawy/thukiwin",
   "type": "module",
   "scripts": {
     "dev": "tauri dev",
     "frontend:dev": "vite",
     "build:frontend": "tsc && vite build",
     "build:backend": "tauri build --bundles nsis",
-    "build:all": "bun run build:frontend && bun run build:backend",
+    "build:all": "npm run build:frontend && npm run build:backend",
     "preview": "vite preview",
     "tauri": "tauri",
     "lint:frontend": "eslint src",
     "lint:backend": "cd src-tauri && cargo clippy -- -D warnings",
-    "lint": "bun run lint:frontend && bun run lint:backend",
-    "format": "prettier --write \"src/**/*.{ts,tsx,css}\" && cd src-tauri && cargo fmt",
-    "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" && cd src-tauri && cargo fmt -- --check",
     "typecheck": "tsc --noEmit",
-    "sandbox:start": "docker compose -f sandbox/docker-compose.yml up -d",
-    "sandbox:stop": "docker compose -f sandbox/docker-compose.yml down -v",
     "test": "vitest run",
-    "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage",
-    "test:backend": "cd src-tauri && cargo test",
-    "test:backend:coverage": "cd src-tauri && cargo +nightly-2026-03-30 llvm-cov --ignore-filename-regex \"(lib|main)\\.rs\" --fail-under-lines 100",
-    "test:all": "vitest run && cd src-tauri && cargo test",
-    "test:all:coverage": "vitest run --coverage && cd src-tauri && cargo +nightly-2026-03-30 llvm-cov --ignore-filename-regex \"(lib|main)\\.rs\" --fail-under-lines 100",
-    "validate-build": "bun run lint && bun run format:check && bun run typecheck && bun run build:all"
+    "test:backend": "cd src-tauri && cargo test"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.10.1",
-    "@tauri-apps/plugin-notification": "^2.3.3",
-    "framer-motion": "^12.38.0",
+    "@tauri-apps/api": "2.10.1",
     "react": "^19.2.4",
-    "react-dom": "^19.2.4",
-    "streamdown": "^2.5.0"
+    "react-dom": "^19.2.4"
   },
   "overrides": {
     "picomatch": ">=4.0.4",

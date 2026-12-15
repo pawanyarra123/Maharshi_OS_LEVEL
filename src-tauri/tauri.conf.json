@@ -1,43 +1,41 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ThukiWin",
-  "version": "0.5.0",
-  "identifier": "com.thukiwin.thukiwin",
+  "productName": "MAHARSHI",
+  "version": "1.0.0",
+  "identifier": "com.maharshi.app",
   "build": {
-    "beforeDevCommand": "bun run frontend:dev",
+    "beforeDevCommand": "npm run frontend:dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "bun run build:frontend",
+    "beforeBuildCommand": "npm run build:frontend",
     "frontendDist": "../dist"
   },
   "app": {
     "windows": [
       {
         "label": "main",
-        "title": "ThukiWin",
-        "width": 650,
-        "height": 60,
+        "title": "MAHARSHI",
+        "width": 980,
+        "height": 700,
+        "minWidth": 820,
+        "minHeight": 580,
         "resizable": true,
         "fullscreen": false,
         "transparent": false,
-        "decorations": false,
-        "alwaysOnTop": true,
-        "visible": false,
-        "skipTaskbar": true,
+        "decorations": true,
+        "alwaysOnTop": false,
+        "visible": true,
+        "skipTaskbar": false,
         "dragDropEnabled": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: asset: https://asset.localhost; media-src 'self' blob:;",
-      "assetProtocol": {
-        "enable": true,
-        "scope": ["$APPDATA/images/**"]
-      },
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' https://* http://localhost:* http://127.0.0.1:*;",
       "capabilities": ["default"]
     }
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
