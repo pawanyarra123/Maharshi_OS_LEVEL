@@ -139,7 +139,6 @@ async def call_openai_reasoning(
                 response = await client.chat.completions.create(
                     model=model_id,
                     temperature=0.0,
-                    response_format={"type": "json_object"},
                     messages=[
                         {"role": "system", "content": SYSTEM_INSTRUCTIONS},
                         {"role": "user", "content": user_content},
@@ -166,5 +165,5 @@ async def call_openai_reasoning(
                 continue
             raise OpenAIProviderError(f"Unable to reach OpenAI API ({type(exc).__name__}).", 502) from exc
         except APIStatusError as exc:
-            logger.warning("OpenAI API status error: %s", exc.status_code)
-            raise OpenAIProviderError(f"OpenAI API returned HTTP {exc.status_code}.", exc.status_code) from exc
+            logger.warning("OpenAI API status error %s: %s", exc.status_code, exc.message)
+            raise OpenAIProviderError(f"OpenAI API returned HTTP {exc.status_code}: {exc.message}", exc.status_code) from exc
