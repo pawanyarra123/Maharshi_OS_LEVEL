@@ -147,13 +147,24 @@ fn exclude_main_window_from_capture(app_handle: &tauri::AppHandle) {
 
 fn spawn_dwell_monitor_loop(app_handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(40));
+        // 100 ms interval keeps idle/monitoring CPU well below 1% while maintaining 0.1s dwell precision
+        let mut interval = tokio::time::interval(Duration::from_millis(100));
         let mut last_emitted_progress = -1.0_f64;
         let mut last_emitted_state = ActivationState::Inactive;
 
         loop {
             interval.tick().await;
             let state = app_handle.state::<Arc<MaharshiState>>();
+
+            // Fast cursor check before doing any monitor/status work when monitoring is off
+            if !state.leo.is_monitoring_enabled() {
+                if last_emitted_state != state.leo.state() {
+                    last_emitted_state = state.leo.state();
+                    let _ = app_handle.emit(EVENT_STATUS, state.build_status_snapshot());
+                }
+                continue;
+            }
+
             let status = state.build_status_snapshot();
             let inside = status
                 .activation_bounds
@@ -173,7 +184,7 @@ fn spawn_dwell_monitor_loop(app_handle: tauri::AppHandle) {
 
             let cur_state = state.leo.state();
             let cur_prog = state.leo.dwell_progress();
-            if cur_state != last_emitted_state || (cur_prog - last_emitted_progress).abs() >= 0.05 {
+            if cur_state != last_emitted_state || (cur_prog - last_emitted_progress).abs() >= 0.15 {
                 last_emitted_state = cur_state;
                 last_emitted_progress = cur_prog;
                 let _ = app_handle.emit(EVENT_STATUS, state.build_status_snapshot());
@@ -232,23 +243,23 @@ fn handle_activation_trigger(
         );
 
         #[cfg(target_os = "windows")]
-        let ocr_res = tokio::task::spawn_blocking(move || rama::capture_and_ocr_locally(capture_bounds))
+        let img_res = tokio::task::spawn_blocking(move || rama::capture_window_jpeg_base64(capture_bounds))
             .await
-            .map_err(|e| format!("OCR task panicked: {e}"))
+            .map_err(|e| format!("Capture task panicked: {e}"))
             .and_then(|r| r);
 
         #[cfg(not(target_os = "windows"))]
-        let ocr_res: Result<kalki::ExtractedQuestionPayload, String> =
+        let img_res: Result<String, String> =
             Err("Windows OS screen capture is only supported on Windows".to_string());
 
         if cancel_token.is_cancelled() || state.leo.current_epoch() != epoch {
             return;
         }
 
-        let extracted = match ocr_res {
+        let mut image_b64 = match img_res {
             Ok(data) => data,
             Err(err) => {
-                let _ = sita::save_activation_status_markdown("", "ocr_error", &err);
+                let _ = sita::save_activation_status_markdown("", "capture_error", &err);
                 *state.last_error.write() = Some(err);
                 let _ = state.leo.mark_cancelled(epoch);
                 let _ = app_handle.emit(EVENT_STATUS, state.build_status_snapshot());
@@ -256,27 +267,22 @@ fn handle_activation_trigger(
             }
         };
 
-        if extracted.question_text.trim().is_empty() {
-            let msg = "Local OCR found no readable question text on the active monitor.".to_string();
-            let _ = sita::save_activation_status_markdown("", "no_text_detected", &msg);
-            *state.last_error.write() = Some(msg);
-            let _ = state.leo.mark_cancelled(epoch);
-            let _ = app_handle.emit(EVENT_STATUS, state.build_status_snapshot());
-            return;
-        }
-
-        let extracted_text_copy = extracted.question_text.clone();
         let request_id = uuid::Uuid::new_v4().to_string();
         let req_payload = QuestionAnalyzeRequest {
-            question_text: extracted.question_text,
-            options: extracted.options,
-            ocr_confidence: extracted.ocr_confidence,
+            question_text: None,
+            image_base64: Some(image_b64.clone()),
+            options: std::collections::HashMap::new(),
+            ocr_confidence: 1.0,
             request_id,
             cursor_x,
             cursor_y,
             monitor_dpi,
             client_version: env!("CARGO_PKG_VERSION").to_string(),
         };
+
+        // Release local copy immediately after building request
+        unsafe { image_b64.as_bytes_mut().fill(0); }
+        drop(image_b64);
 
         let client = RamaClient::new(cfg.request_timeout_seconds);
         let analysis = client
@@ -327,7 +333,7 @@ fn handle_activation_trigger(
             }
             Err(err) => {
                 let _ = sita::save_activation_status_markdown(
-                    &extracted_text_copy,
+                    "",
                     "no_solution_or_error",
                     &err,
                 );

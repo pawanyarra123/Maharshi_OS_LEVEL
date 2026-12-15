@@ -54,16 +54,32 @@ def test_remote_model_switching_via_env():
     os.environ["OPENAI_MODEL"] = "qwen/qwen2.5-vl-72b-instruct"
 
 
-def test_rejects_screenshot_upload_fields():
-    resp = client.post(
+def test_accepts_vision_image_base64_and_rejects_unknown_fields():
+    mock_result = {
+        "question_type": "mcq",
+        "extracted_question": "For x = [2, 3] and W = [[1, 2], [3, 1]], what is Wx?",
+        "options": {"A": "[8, 9]", "B": "[7, 6]", "C": "[5, 9]", "D": "[6, 8]"},
+        "answer": "A",
+        "directional_choice": "A",
+        "explanation": "Wx = [1*2 + 2*3, 3*2 + 1*3] = [8, 9].",
+        "confidence": 0.99,
+        "_model_used": "qwen/qwen2.5-vl-72b-instruct",
+    }
+    with patch("prabhas.call_openai_reasoning", new=AsyncMock(return_value=mock_result)):
+        resp = client.post(
+            "/api/v1/question/analyze",
+            headers=AUTH,
+            json={"image_base64": "ZmFrZQ=="},
+        )
+    assert resp.status_code == 200
+    assert resp.json()["directional_choice"] == "A"
+
+    bad = client.post(
         "/api/v1/question/analyze",
         headers=AUTH,
-        json={
-            "question_text": "What is 2 + 2?",
-            "image_base64": "ZmFrZQ==",
-        },
+        json={"question_text": "hi", "unexpected_field": 123},
     )
-    assert resp.status_code == 422
+    assert bad.status_code == 422
 
 
 def test_invalid_api_key_rejected():

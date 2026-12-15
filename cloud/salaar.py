@@ -235,13 +235,14 @@ class ChoiceItem(BaseModel):
 
 class QuestionAnalyzeRequest(BaseModel):
     """
-    Strictly text-only payload. Screenshot bytes, image_base64, and image URLs
-    are forbidden by extra='forbid'.
+    Accepts either in-memory captured image_base64 (for multimodal vision inference)
+    or extracted question_text (or both).
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    question_text: str = Field(..., min_length=1, max_length=16000)
+    question_text: Optional[str] = Field(default=None, max_length=16000)
+    image_base64: Optional[str] = Field(default=None, max_length=12_000_000)
     options: Dict[str, str] = Field(default_factory=dict)
     ocr_confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     request_id: Optional[str] = Field(default=None, max_length=128)
@@ -252,11 +253,11 @@ class QuestionAnalyzeRequest(BaseModel):
 
     @field_validator("question_text")
     @classmethod
-    def validate_question_text(cls, v: str) -> str:
+    def validate_question_text(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
         cleaned = v.strip()
-        if not cleaned:
-            raise ValueError("question_text cannot be empty")
-        return cleaned
+        return cleaned if cleaned else None
 
 
 class QuestionCancelRequest(BaseModel):

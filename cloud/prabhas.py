@@ -66,53 +66,88 @@ async def process_question_request(req: QuestionAnalyzeRequest) -> AnalyzeQuesti
             model_used=model_id,
         )
 
-    parsed = parse_question_structure(
-        req.question_text,
-        provided_options=req.options,
-        ocr_confidence=req.ocr_confidence,
-    )
-
-    if parsed.needs_clarification:
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        resp = AnalyzeQuestionResponse(
+    if not req.image_base64 and not req.question_text:
+        return AnalyzeQuestionResponse(
             status="clarification_needed",
             request_id=req_id,
             question_type="ambiguous",
-            extracted_question=parsed.cleaned_question,
-            choices=parsed.choices,
+            extracted_question="",
+            choices=[],
             answer="",
             directional_choice=None,
             explanation="",
-            confidence=req.ocr_confidence,
+            confidence=0.0,
             ocr_confidence=req.ocr_confidence,
-            ocr_status="low_confidence",
-            processing_time_ms=round(elapsed_ms, 2),
+            ocr_status="empty_input",
+            processing_time_ms=0.0,
             model_used=model_id,
             needs_clarification=True,
-            clarification_prompt=parsed.clarification_prompt,
+            clarification_prompt="No screen image or question text was provided.",
         )
-        save_analysis_log(
-            request_id=req_id,
-            model_used=model_id,
-            question_type=resp.question_type,
-            extracted_question=resp.extracted_question,
-            answer=resp.answer,
-            confidence=resp.confidence,
-            ocr_confidence=req.ocr_confidence,
-            ocr_status=resp.ocr_status,
-            processing_time_ms=resp.processing_time_ms,
-            needs_clarification=True,
-        )
-        return resp
 
-    prompt = _build_reasoning_prompt(
-        parsed.cleaned_question,
-        parsed.choices,
-        parsed.question_type,
-        req.ocr_confidence,
+    if req.image_base64:
+        prompt = (
+            "Read the question and all options (A, B, C, D) directly from the attached screen capture. "
+            "Solve accurately, extract the exact question and options, and return JSON."
+        )
+        parsed_question_type = "general"
+        parsed_cleaned_question = req.question_text or ""
+        parsed_choices: List[ChoiceItem] = []
+        ocr_status_label = "vision_capture_ok"
+    else:
+        parsed = parse_question_structure(
+            req.question_text or "",
+            provided_options=req.options,
+            ocr_confidence=req.ocr_confidence,
+        )
+
+        if parsed.needs_clarification:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            resp = AnalyzeQuestionResponse(
+                status="clarification_needed",
+                request_id=req_id,
+                question_type="ambiguous",
+                extracted_question=parsed.cleaned_question,
+                choices=parsed.choices,
+                answer="",
+                directional_choice=None,
+                explanation="",
+                confidence=req.ocr_confidence,
+                ocr_confidence=req.ocr_confidence,
+                ocr_status="low_confidence",
+                processing_time_ms=round(elapsed_ms, 2),
+                model_used=model_id,
+                needs_clarification=True,
+                clarification_prompt=parsed.clarification_prompt,
+            )
+            save_analysis_log(
+                request_id=req_id,
+                model_used=model_id,
+                question_type=resp.question_type,
+                extracted_question=resp.extracted_question,
+                answer=resp.answer,
+                confidence=resp.confidence,
+                ocr_confidence=req.ocr_confidence,
+                ocr_status=resp.ocr_status,
+                processing_time_ms=resp.processing_time_ms,
+                needs_clarification=True,
+            )
+            return resp
+
+        prompt = _build_reasoning_prompt(
+            parsed.cleaned_question,
+            parsed.choices,
+            parsed.question_type,
+            req.ocr_confidence,
+        )
+        parsed_question_type = parsed.question_type
+        parsed_cleaned_question = parsed.cleaned_question
+        parsed_choices = parsed.choices
+        ocr_status_label = "local_ocr_ok"
+
+    task = asyncio.create_task(
+        call_openai_reasoning(prompt=prompt, image_base64=req.image_base64)
     )
-
-    task = asyncio.create_task(call_openai_reasoning(prompt=prompt))
     if req_id:
         register_active_task(req_id, task)
 
@@ -123,9 +158,9 @@ async def process_question_request(req: QuestionAnalyzeRequest) -> AnalyzeQuesti
         return AnalyzeQuestionResponse(
             status="cancelled",
             request_id=req_id,
-            question_type=parsed.question_type,
-            extracted_question=parsed.cleaned_question,
-            choices=parsed.choices,
+            question_type=parsed_question_type,
+            extracted_question=parsed_cleaned_question,
+            choices=parsed_choices,
             answer="",
             directional_choice=None,
             explanation="Request was cancelled by user.",
@@ -146,9 +181,9 @@ async def process_question_request(req: QuestionAnalyzeRequest) -> AnalyzeQuesti
         return AnalyzeQuestionResponse(
             status="cancelled",
             request_id=req_id,
-            question_type=parsed.question_type,
-            extracted_question=parsed.cleaned_question,
-            choices=parsed.choices,
+            question_type=parsed_question_type,
+            extracted_question=parsed_cleaned_question,
+            choices=parsed_choices,
             answer="",
             directional_choice=None,
             explanation="Request was cancelled before response delivery.",
@@ -161,7 +196,7 @@ async def process_question_request(req: QuestionAnalyzeRequest) -> AnalyzeQuesti
 
     ans = str(ai_result.get("answer", "")).strip()
     ai_options = ai_result.get("options")
-    final_choices: List[ChoiceItem] = list(parsed.choices)
+    final_choices: List[ChoiceItem] = list(parsed_choices)
     if isinstance(ai_options, dict) and ai_options:
         extracted_choices: List[ChoiceItem] = []
         for lbl in ("A", "B", "C", "D"):
@@ -178,15 +213,15 @@ async def process_question_request(req: QuestionAnalyzeRequest) -> AnalyzeQuesti
     resp = AnalyzeQuestionResponse(
         status="clarification_needed" if needs_clarification else "ok",
         request_id=req_id,
-        question_type=str(ai_result.get("question_type") or parsed.question_type),
-        extracted_question=str(ai_result.get("extracted_question") or parsed.cleaned_question),
+        question_type=str(ai_result.get("question_type") or parsed_question_type),
+        extracted_question=str(ai_result.get("extracted_question") or parsed_cleaned_question),
         choices=final_choices,
         answer=ans,
         directional_choice=dir_choice,
         explanation=str(ai_result.get("explanation", "")),
         confidence=float(ai_result.get("confidence", 0.85)),
         ocr_confidence=req.ocr_confidence,
-        ocr_status="local_ocr_ok",
+        ocr_status=ocr_status_label,
         processing_time_ms=round(elapsed_ms, 2),
         model_used=used_model,
         needs_clarification=needs_clarification,

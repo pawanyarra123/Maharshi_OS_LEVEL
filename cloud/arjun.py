@@ -102,10 +102,11 @@ async def call_openai_reasoning(
     prompt: str,
     model_override: Optional[str] = None,
     timeout_seconds: Optional[float] = None,
+    image_base64: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Calls the official OpenAI API exclusively using the official OpenAI Python SDK.
-    Never sends screenshots or images; text-only inference.
+    Calls the hosted OpenAI-compatible API (OpenRouter/OpenAI) using AsyncOpenAI.
+    Supports multimodal image_base64 (like pawan_project) as well as text-only.
     """
     if not settings.openai_api_key:
         raise OpenAIProviderError("OPENAI_API_KEY is not configured on the cloud backend.", 503)
@@ -113,39 +114,57 @@ async def call_openai_reasoning(
     model_id = (model_override or get_active_model()).strip()
     timeout = timeout_seconds or settings.request_timeout_seconds
 
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as http_client:
-            client = AsyncOpenAI(
-                api_key=settings.openai_api_key,
-                base_url=settings.openai_base_url,
-                timeout=timeout,
-                http_client=http_client,
-            )
-            response = await client.chat.completions.create(
-                model=model_id,
-                temperature=0.0,
-                response_format={"type": "json_object"},
-                messages=[
-                    {"role": "system", "content": SYSTEM_INSTRUCTIONS},
-                    {"role": "user", "content": prompt},
-                ],
-            )
-        content = response.choices[0].message.content or ""
-        parsed = _extract_json_object(content)
-        parsed["_model_used"] = model_id
-        return parsed
-    except AuthenticationError as exc:
-        logger.warning("OpenAI authentication failed (401)")
-        raise OpenAIProviderError("OpenAI authentication failed (HTTP 401): invalid OPENAI_API_KEY.", 401) from exc
-    except RateLimitError as exc:
-        logger.warning("OpenAI rate limit exceeded (429)")
-        raise OpenAIProviderError("OpenAI rate limit exceeded (HTTP 429). Please retry shortly.", 429) from exc
-    except APITimeoutError as exc:
-        logger.warning("OpenAI request timed out")
-        raise OpenAIProviderError("OpenAI request timed out.", 504) from exc
-    except APIConnectionError as exc:
-        logger.warning("OpenAI connection error: %s", exc)
-        raise OpenAIProviderError("Unable to reach OpenAI API.", 502) from exc
-    except APIStatusError as exc:
-        logger.warning("OpenAI API status error: %s", exc.status_code)
-        raise OpenAIProviderError(f"OpenAI API returned HTTP {exc.status_code}.", exc.status_code) from exc
+    if image_base64:
+        clean_b64 = image_base64.strip()
+        mime = "image/jpeg" if clean_b64.startswith("/9j/") else "image/png"
+        user_content: Any = [
+            {"type": "text", "text": prompt},
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime};base64,{clean_b64}"},
+            },
+        ]
+    else:
+        user_content = prompt
+
+    for attempt in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as http_client:
+                client = AsyncOpenAI(
+                    api_key=settings.openai_api_key,
+                    base_url=settings.openai_base_url,
+                    timeout=timeout,
+                    http_client=http_client,
+                )
+                response = await client.chat.completions.create(
+                    model=model_id,
+                    temperature=0.0,
+                    response_format={"type": "json_object"},
+                    messages=[
+                        {"role": "system", "content": SYSTEM_INSTRUCTIONS},
+                        {"role": "user", "content": user_content},
+                    ],
+                )
+            content = response.choices[0].message.content or ""
+            parsed = _extract_json_object(content)
+            parsed["_model_used"] = model_id
+            return parsed
+        except AuthenticationError as exc:
+            logger.warning("OpenAI authentication failed (401)")
+            raise OpenAIProviderError("OpenAI authentication failed (HTTP 401): invalid OPENAI_API_KEY.", 401) from exc
+        except RateLimitError as exc:
+            logger.warning("OpenAI rate limit exceeded (429)")
+            raise OpenAIProviderError("OpenAI rate limit exceeded (HTTP 429). Please retry shortly.", 429) from exc
+        except APITimeoutError as exc:
+            logger.warning("OpenAI request timed out")
+            raise OpenAIProviderError("OpenAI request timed out.", 504) from exc
+        except APIConnectionError as exc:
+            logger.warning("OpenAI connection error (attempt %d): %s", attempt + 1, exc)
+            if attempt == 0:
+                import asyncio
+                await asyncio.sleep(0.3)
+                continue
+            raise OpenAIProviderError(f"Unable to reach OpenAI API ({type(exc).__name__}).", 502) from exc
+        except APIStatusError as exc:
+            logger.warning("OpenAI API status error: %s", exc.status_code)
+            raise OpenAIProviderError(f"OpenAI API returned HTTP {exc.status_code}.", exc.status_code) from exc

@@ -23,7 +23,7 @@ tokio-util = "0.7"
 uuid = { version = "1", features = ["v4"] }
 dirs = "6"
 base64 = "0.22"
-sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 parking_lot = "0.12"
 thiserror = "1"
 time = { version = "0.3", features = ["std", "formatting"] }
@@ -38,12 +38,6 @@ windows = { version = "0.61", features = [
   "Win32_Security_Cryptography",
   "Win32_System_Com",
   "Win32_System_Memory",
-  "Win32_System_WinRT",
-  "Media_Ocr",
-  "Graphics_Imaging",
-  "Storage_Streams",
-  "Globalization",
-  "Foundation",
 ] }
 
 [dev-dependencies]
