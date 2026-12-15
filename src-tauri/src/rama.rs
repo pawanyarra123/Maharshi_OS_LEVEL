@@ -160,35 +160,73 @@ pub fn capture_monitor_bgra_in_memory(bounds: PixelRect) -> Result<(u32, u32, Ve
     }
 }
 
-/// Upscales a BGRA buffer 2x in memory (nearest-neighbor) when the monitor resolution
-/// is <= 2560x1600 so Windows OCR reads small digits/characters (e.g. `60` vs `0`) accurately.
+/// Preprocesses a BGRA buffer in memory for maximum `Windows.Media.Ocr` accuracy:
+/// 1. If the captured window is dark-themed (average luminance < 128), inverts RGB
+///    so `Windows.Media.Ocr` sees crisp dark text on a light background.
+/// 2. Upscales 2x with bilinear interpolation (when <= 2560x1600) so thin brackets
+///    and small digits (`[[1, 2], [3, 1]]`, `60`, `2`, `3`) are not pixelated.
 /// Immediately zeroes and drops the source buffer.
-#[cfg(target_os = "windows")]
-fn upscale_bgra_2x(width: u32, height: u32, mut src: Vec<u8>) -> (u32, u32, Vec<u8>) {
+fn preprocess_bgra_for_ocr(width: u32, height: u32, mut src: Vec<u8>) -> (u32, u32, Vec<u8>) {
+    if width == 0 || height == 0 || src.len() < (width * height * 4) as usize {
+        return (width, height, src);
+    }
+
+    // Sample every 16th pixel to detect dark-mode background
+    let mut luma_sum: u64 = 0;
+    let mut sample_count: u64 = 0;
+    for px in src.chunks_exact(4).step_by(16) {
+        let luma = (px[2] as u64 * 299 + px[1] as u64 * 587 + px[0] as u64 * 114) / 1000;
+        luma_sum += luma;
+        sample_count += 1;
+    }
+    if sample_count > 0 && (luma_sum / sample_count) < 128 {
+        for px in src.chunks_exact_mut(4) {
+            px[0] = 255 - px[0];
+            px[1] = 255 - px[1];
+            px[2] = 255 - px[2];
+        }
+    }
+
     if width > 2560 || height > 1600 {
         return (width, height, src);
     }
-    let dst_w = width * 2;
-    let dst_h = height * 2;
-    let mut dst = vec![0u8; (dst_w * dst_h * 4) as usize];
-    for y in 0..height as usize {
-        let src_row = y * width as usize * 4;
-        let dst_row0 = (y * 2) * dst_w as usize * 4;
-        let dst_row1 = (y * 2 + 1) * dst_w as usize * 4;
-        for x in 0..width as usize {
-            let si = src_row + x * 4;
-            let px = [src[si], src[si + 1], src[si + 2], src[si + 3]];
-            let di0 = dst_row0 + x * 8;
-            let di1 = dst_row1 + x * 8;
-            dst[di0..di0 + 4].copy_from_slice(&px);
-            dst[di0 + 4..di0 + 8].copy_from_slice(&px);
-            dst[di1..di1 + 4].copy_from_slice(&px);
-            dst[di1 + 4..di1 + 8].copy_from_slice(&px);
+
+    let w = width as usize;
+    let h = height as usize;
+    let dst_w = w * 2;
+    let dst_h = h * 2;
+    let mut dst = vec![0u8; dst_w * dst_h * 4];
+
+    for dy in 0..dst_h {
+        let sy_f = (dy as f32) * 0.5;
+        let y0 = (sy_f.floor() as usize).min(h - 1);
+        let y1 = (y0 + 1).min(h - 1);
+        let wy = sy_f - y0 as f32;
+
+        for dx in 0..dst_w {
+            let sx_f = (dx as f32) * 0.5;
+            let x0 = (sx_f.floor() as usize).min(w - 1);
+            let x1 = (x0 + 1).min(w - 1);
+            let wx = sx_f - x0 as f32;
+
+            let i00 = (y0 * w + x0) * 4;
+            let i10 = (y0 * w + x1) * 4;
+            let i01 = (y1 * w + x0) * 4;
+            let i11 = (y1 * w + x1) * 4;
+            let di = (dy * dst_w + dx) * 4;
+
+            for c in 0..3 {
+                let top = src[i00 + c] as f32 * (1.0 - wx) + src[i10 + c] as f32 * wx;
+                let bot = src[i01 + c] as f32 * (1.0 - wx) + src[i11 + c] as f32 * wx;
+                dst[di + c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
+            }
+            dst[di + 3] = 255;
         }
     }
+
     src.fill(0);
     drop(src);
-    (dst_w, dst_h, dst)
+    (dst_w as u32, dst_h as u32, dst)
 }
 
 /// Runs local Windows OCR (`Windows.Media.Ocr.OcrEngine`) on an in-memory BGRA buffer,
@@ -203,7 +241,7 @@ pub fn run_local_windows_ocr(
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
 
-    let (ocr_w, ocr_h, mut scaled_pixels) = upscale_bgra_2x(width, height, bgra_pixels);
+    let (ocr_w, ocr_h, mut scaled_pixels) = preprocess_bgra_for_ocr(width, height, bgra_pixels);
 
     let result = (|| -> Result<(String, f64), String> {
         let engine = OcrEngine::TryCreateFromUserProfileLanguages()
@@ -239,35 +277,54 @@ pub fn run_local_windows_ocr(
             .Lines()
             .map_err(|e| format!("OCR Lines() failed: {e}"))?;
         let count = lines.Size().unwrap_or(0);
-        let mut positioned_lines: Vec<(i32, i32, String)> = Vec::with_capacity(count as usize);
+
+        // Collect all OcrWords with their bounding boxes so we never suffer from
+        // fixed-bucket (y / 16) boundary splits on the same visual line.
+        let mut all_words: Vec<(f32, f32, f32, String)> = Vec::new();
         for i in 0..count {
             if let Ok(line) = lines.GetAt(i) {
-                if let Ok(text) = line.Text() {
-                    let (mut min_x, mut min_y) = (i32::MAX, i32::MAX);
-                    if let Ok(words) = line.Words() {
-                        let wcount = words.Size().unwrap_or(0);
-                        for j in 0..wcount {
-                            if let Ok(word) = words.GetAt(j) {
-                                if let Ok(rect) = word.BoundingRect() {
-                                    min_x = min_x.min(rect.X as i32);
-                                    min_y = min_y.min(rect.Y as i32);
-                                }
+                if let Ok(words) = line.Words() {
+                    let wcount = words.Size().unwrap_or(0);
+                    for j in 0..wcount {
+                        if let Ok(word) = words.GetAt(j) {
+                            if let (Ok(rect), Ok(txt)) = (word.BoundingRect(), word.Text()) {
+                                let cy = rect.Y + rect.Height * 0.5;
+                                all_words.push((cy, rect.X, rect.Height, txt.to_string_lossy()));
                             }
                         }
                     }
-                    positioned_lines.push((min_y, min_x, text.to_string_lossy()));
                 }
             }
         }
 
-        // Sort top-to-bottom (grouping rows within 16px in 2x space) then left-to-right
-        positioned_lines.sort_by(|a, b| {
-            let row_a = a.0 / 16;
-            let row_b = b.0 / 16;
-            row_a.cmp(&row_b).then_with(|| a.1.cmp(&b.1))
-        });
+        // Sort all words top-to-bottom by vertical center
+        all_words.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-        let extracted_lines: Vec<String> = positioned_lines.into_iter().map(|(_, _, t)| t).collect();
+        // Group words into visual rows when vertical centers are within 0.55 * row height
+        let mut rows: Vec<(f32, f32, Vec<(f32, String)>)> = Vec::new();
+        for (cy, x, h, text) in all_words {
+            if let Some(last_row) = rows.last_mut() {
+                let threshold = (last_row.1 * 0.55).max(12.0);
+                if (cy - last_row.0).abs() <= threshold {
+                    last_row.2.push((x, text));
+                    continue;
+                }
+            }
+            rows.push((cy, h.max(12.0), vec![(x, text)]));
+        }
+
+        let mut extracted_lines: Vec<String> = Vec::with_capacity(rows.len());
+        for (_, _, mut row_words) in rows {
+            row_words.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let line_str = row_words
+                .into_iter()
+                .map(|(_, t)| t)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !line_str.trim().is_empty() {
+                extracted_lines.push(line_str);
+            }
+        }
         let joined = extracted_lines.join("\n");
         let confidence = if joined.trim().len() >= 12 {
             0.92
@@ -406,5 +463,67 @@ mod tests {
         let json = serde_json::to_string(&req).unwrap();
         assert!(!json.contains("image_base64"));
         assert!(!json.contains("screenshot"));
+    }
+
+    #[test]
+    fn preprocess_inverts_dark_background_and_upscales_2x() {
+        // Dark background (10,10,10) -> inverted to (245,245,245) and upscaled 2x2 -> 4x4
+        let src = vec![10, 10, 10, 255, 10, 10, 10, 255, 10, 10, 10, 255, 10, 10, 10, 255];
+        let (w, h, out) = preprocess_bgra_for_ocr(2, 2, src);
+        assert_eq!((w, h), (4, 4));
+        assert_eq!(out[0], 245);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn ocr_reads_real_rendered_matrix_and_mcq_dark_mode() {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::{
+            CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject,
+            DrawTextW, FillRect, GetBitmapBits, GetDC, GetStockObject, ReleaseDC, SelectObject,
+            SetBkMode, SetTextColor, DEFAULT_GUI_FONT, DT_LEFT, DT_WORDBREAK, TRANSPARENT,
+        };
+
+        let text = "For x = [2, 3] and W = [[1, 2], [3, 1]], what is Wx?\nA. [8, 9]    B. [7, 6]\nC. [5, 9]    D. [6, 8]";
+        let w = 900i32;
+        let h = 260i32;
+
+        let pixels = unsafe {
+            let screen_dc = GetDC(None);
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            let bmp = CreateCompatibleBitmap(screen_dc, w, h);
+            let old_bmp = SelectObject(mem_dc, bmp.into());
+
+            // Dark background (#1e1e1e)
+            let bg = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x001E1E1E));
+            let mut rc = RECT { left: 20, top: 20, right: w - 20, bottom: h - 20 };
+            let full_rc = RECT { left: 0, top: 0, right: w, bottom: h };
+            FillRect(mem_dc, &full_rc, bg);
+            let _ = DeleteObject(bg.into());
+
+            let font = GetStockObject(DEFAULT_GUI_FONT);
+            let old_font = SelectObject(mem_dc, font);
+            SetBkMode(mem_dc, TRANSPARENT);
+            SetTextColor(mem_dc, windows::Win32::Foundation::COLORREF(0x00EAEAEA));
+
+            let mut wide: Vec<u16> = text.encode_utf16().collect();
+            DrawTextW(mem_dc, &mut wide, &mut rc, DT_LEFT | DT_WORDBREAK);
+
+            SelectObject(mem_dc, old_font);
+            SelectObject(mem_dc, old_bmp);
+
+            let mut buf = vec![0u8; (w * h * 4) as usize];
+            GetBitmapBits(bmp, buf.len() as i32, buf.as_mut_ptr() as *mut core::ffi::c_void);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(None, screen_dc);
+            buf
+        };
+
+        let (ocr_text, conf) = run_local_windows_ocr(w as u32, h as u32, pixels).expect("OCR should succeed");
+        eprintln!("--- REAL RENDERED DARK-MODE OCR OUTPUT (conf={conf}) ---\n{ocr_text}\n---");
+        assert!(ocr_text.to_ascii_lowercase().contains("wx"));
+        assert!(ocr_text.contains("A."));
+        assert!(ocr_text.contains("B."));
     }
 }
